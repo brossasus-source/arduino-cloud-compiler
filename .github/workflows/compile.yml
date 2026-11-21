@@ -30,7 +30,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.arduino15
-          key: arduino15-${{ startsWith(inputs.fqbn, 'esp8266') && 'esp8266' || 'avr' }}-v1
+          key: arduino15-${{ startsWith(inputs.fqbn, 'esp8266') && 'esp8266' || startsWith(inputs.fqbn, 'esp32') && 'esp32' || 'avr' }}-v1
 
       - name: Install core
         env:
@@ -40,6 +40,10 @@ jobs:
             URL=https://arduino.esp8266.com/stable/package_esp8266com_index.json
             arduino-cli core update-index --additional-urls $URL
             arduino-cli core install esp8266:esp8266 --additional-urls $URL
+          elif [[ "$FQBN" == esp32:* ]]; then
+            URL=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+            arduino-cli core update-index --additional-urls $URL
+            arduino-cli core install esp32:esp32 --additional-urls $URL
           else
             arduino-cli core update-index
             arduino-cli core install arduino:avr
@@ -57,10 +61,20 @@ jobs:
       # Servo.h, arduino-cli kurulumunda hazir gelmez (Arduino IDE'de gelir) -> AVR kartlar icin ayrica kurulur.
       # ESP8266 cekirdeginin kendi Servo kutuphanesi var, o yuzden orada gerekmez.
       - name: Install Servo library (AVR)
-        if: ${{ !startsWith(inputs.fqbn, 'esp8266') }}
+        if: ${{ !startsWith(inputs.fqbn, 'esp8266') && !startsWith(inputs.fqbn, 'esp32') }}
         run: |
           arduino-cli lib update-index
           arduino-cli lib install "Servo"
+
+      # NOT: esp32:esp32 cekirdegi, AVR'nin "Servo" kutuphanesini desteklemiyor (farkli PWM/LEDC donanimi).
+      # Burada en yaygin/guncel alternatif olan "ESP32Servo" kutuphanesi varsayim olarak kuruluyor.
+      # Eger blok ureteci (bu depoda olmayan ayri bir dosya) ESP32 icin "Servo.h" disinda baska bir
+      # kutuphane adi/include'u uretiyorsa, bu adim ona gore guncellenmeli.
+      - name: Install Servo library (ESP32)
+        if: ${{ startsWith(inputs.fqbn, 'esp32') }}
+        run: |
+          arduino-cli lib update-index
+          arduino-cli lib install "ESP32Servo"
 
       - name: Compile
         env:
@@ -70,11 +84,24 @@ jobs:
           mkdir -p sketch build out
           echo "$CODE_B64" | base64 -d > sketch/sketch.ino
           set +e
-          arduino-cli compile --fqbn "$FQBN" --output-dir build sketch > out/log.txt 2>&1
+          # --export-binaries: ESP32'de bootloader+partition+uygulamayi birlestiren "sketch.ino.merged.bin"
+          # dosyasinin da uretilmesi icin gerekli (AVR/ESP8266 icin zararsiz, davranisi degistirmez).
+          arduino-cli compile --fqbn "$FQBN" --export-binaries --output-dir build sketch > out/log.txt 2>&1
           RC=$?
           cat out/log.txt
-          [ -f build/sketch.ino.bin ] && cp build/sketch.ino.bin out/
-          [ -f build/sketch.ino.hex ] && cp build/sketch.ino.hex out/
+          if [ $RC -eq 0 ] && [[ "$FQBN" == esp32:* ]]; then
+            # ESP32: duz "sketch.ino.bin" SADECE uygulama kismidir, adres 0'a yazilamaz (acilmaz/boot etmez).
+            # Flash'a tek parca ve adres 0'dan yazilabilecek olan dosya "sketch.ino.merged.bin"dir.
+            if [ -f build/sketch.ino.merged.bin ]; then
+              cp build/sketch.ino.merged.bin out/sketch.ino.bin
+            else
+              echo "HATA: ESP32 icin birlesik (merged) bin dosyasi bulunamadi (beklenen: build/sketch.ino.merged.bin). arduino-cli/esp32 cekirdek surumunu kontrol edin." >> out/log.txt
+              RC=1
+            fi
+          elif [ $RC -eq 0 ]; then
+            [ -f build/sketch.ino.bin ] && cp build/sketch.ino.bin out/
+            [ -f build/sketch.ino.hex ] && cp build/sketch.ino.hex out/
+          fi
           exit $RC
 
       - name: Upload result
