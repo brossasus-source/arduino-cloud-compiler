@@ -82,7 +82,13 @@ jobs:
           FQBN: ${{ inputs.fqbn }}
         run: |
           mkdir -p sketch build out
-          echo "$CODE_B64" | base64 -d > sketch/sketch.ino
+          # Kod gzip+base64 (buyuk resim/dizi icin) ya da duz base64 gelebilir; gzip imzasi (1f 8b) varsa acilir.
+          echo "$CODE_B64" | base64 -d > /tmp/code.bin
+          if [ "$(head -c2 /tmp/code.bin | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+            gunzip -c /tmp/code.bin > sketch/sketch.ino
+          else
+            cp /tmp/code.bin sketch/sketch.ino
+          fi
           set +e
           # --export-binaries: ESP32'de bootloader+partition+uygulamayi birlestiren "sketch.ino.merged.bin"
           # dosyasinin da uretilmesi icin gerekli (AVR/ESP8266 icin zararsiz, davranisi degistirmez).
